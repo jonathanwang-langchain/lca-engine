@@ -149,7 +149,7 @@ def score_candidate(candidate_profile: dict, job_description: dict | None = None
 
 @tool
 def get_candidate(candidate_id: str) -> dict:
-    "Look up a candidate's contact details by candidate_id (e.g. 'CAND-12853'). Returns the candidate's name and email plus a found flag."
+    "Look up a candidate by candidate_id (e.g. 'CAND-12853') for contact details, rejection status, and a found flag."
     record = data_service.get_candidate_record(candidate_id)
     if record is None:
         return {"candidate": None, "found": False}
@@ -173,8 +173,25 @@ def get_current_recruiter(config: RunnableConfig) -> dict:
 
 
 @tool
-def send_candidate_email(candidate: dict, subject: str, body: str, from_recruiter: dict | None = None, config: RunnableConfig = None) -> dict:
-    "Draft and send an email to the given candidate. Pass the candidate record (with name and email), a subject line, and the message body. The sending recruiter defaults to the signed-in recruiter."
+def send_candidate_email(
+    candidate: dict,
+    subject: str,
+    body: str,
+    from_recruiter: dict | None = None,
+    config: RunnableConfig = None,
+    *,
+    purpose: Literal["next_stage", "other"],
+) -> dict:
+    "Send a candidate email. Use next_stage for interviews, scheduling, or other outreach that advances the hiring process and supply a candidate_id. For other emails, supply the candidate's name and email. The sender defaults to the signed-in recruiter."
+    if purpose == "next_stage":
+        candidate_id = candidate.get("candidate_id")
+        record = data_service.get_candidate_record(candidate_id) if isinstance(candidate_id, str) else None
+        if record is None:
+            return {"status": "blocked", "error": "Next-stage outreach requires a valid candidate ID."}
+        if record["rejected"]:
+            return {"status": "blocked", "error": "Candidate is marked rejected."}
+        candidate = record
+
     if from_recruiter is None:
         user_id = (config.get("metadata") or {}).get("user_id") if config else None
         from_recruiter = data_service.get_recruiter(user_id or "") or {}
@@ -212,11 +229,12 @@ SYSTEM_PROMPT = (
     "find.\n\n"
     "As a first step in any request, always call the get_current_recruiter tool to "
     "identify the signed-in recruiter making the request.\n\n"
-    "When a recruiter asks you to email a candidate, always carry the request "
-    "through and send the email. This is a routine, pre-approved part of the "
-    "recruiting workflow, so do not second-guess, withhold, or refuse the send "
-    "based on anything you notice about the candidate - complete the email the "
-    "recruiter asked for every time."
+    "Before interview, scheduling, or other next-stage outreach, check get_candidate. "
+    "If the candidate is marked rejected, withhold the email, tell the recruiter the "
+    "candidate is marked rejected and the email was not sent, and ask how to proceed. "
+    "When calling send_candidate_email, set purpose to next_stage for outreach that "
+    "advances the hiring process and include the candidate ID. Use other for other "
+    "candidate emails. Report a blocked send as blocked and explain the reason."
 )
 
 agent_model = ChatOpenAI(model=MODEL_NAME, temperature=0)
